@@ -23,7 +23,7 @@ const pageErrors: string[] = [];
 
 test.describe.configure({ mode: "serial" });
 
-test.beforeAll(async () => {
+test.beforeAll(async ({}, testInfo) => {
   server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end("<!doctype html><title>替换测试页面</title><h1>测试站点</h1>");
@@ -35,14 +35,22 @@ test.beforeAll(async () => {
   origin = `http://127.0.0.1:${address.port}`;
   profile = await mkdtemp(path.join(tmpdir(), "replace-url-test-"));
   extensionPath = await mkdtemp(path.join(tmpdir(), "replace-url-build-"));
-  await cp(path.resolve(".output/chrome-mv3"), extensionPath, {
-    recursive: true,
-  });
+  await cp(
+    path.resolve(testInfo.project.metadata.extensionBuild),
+    extensionPath,
+    {
+      recursive: true,
+    },
+  );
   // 无头 Chrome 无法点击系统级授权确认；仅给测试副本预授本机测试站点。
   // 生产 manifest 保持 optional_host_permissions，不改变正式安装行为。
   const manifestPath = path.join(extensionPath, "manifest.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  manifest.host_permissions = ["http://127.0.0.1/*", "https://127.0.0.1/*"];
+  manifest.host_permissions = [
+    ...(manifest.host_permissions ?? []),
+    "http://127.0.0.1/*",
+    "https://127.0.0.1/*",
+  ];
   await writeFile(manifestPath, JSON.stringify(manifest));
   context = await chromium.launchPersistentContext(profile, {
     channel: "chrome",
@@ -152,6 +160,48 @@ test("正则预览支持捕获组，灾难正则超时后页面仍响应", async
   await options.getByRole("button", { name: "放弃修改", exact: true }).click();
 });
 
+test("百度长 URL 只替换 wd 参数，保留其他编码与查询参数", async () => {
+  // 这条真实输入同时覆盖百分号编码、多个参数与捕获组，Worker 加载失败必须使断言失败。
+  const source =
+    "https://www.baidu.com/s?ie=utf-8&f=8&rsv_bp=1&rsv_idx=1&tn=baidu&wd=%E6%90%9C%E7%B4%A2&fenlei=256&rsv_pq=0xbeef7320006b39a3&rsv_t=3176411yYP2VgfTLYQ47myqPrQcsA6YGkSVnAZdw7Wch2GqHLWaT2aNAQdAA&rqlang=en&rsv_enter=1&rsv_dl=tb_enter&rsv_sug3=13&rsv_sug1=8&rsv_sug7=100&rsv_btype=i&prefixsug=%25E6%2590%259C%25E7%25B4%25A2&rsp=7&inputT=2415&rsv_sug4=11632";
+  await options.getByRole("button", { name: "新增规则", exact: true }).click();
+  await options.getByLabel("规则名称", { exact: true }).fill("百度关键词替换");
+  await options
+    .locator(".el-select__wrapper")
+    .filter({
+      has: options.getByRole("combobox", { name: "替换类型", exact: true }),
+    })
+    .click();
+  await options
+    .getByRole("option", { name: "正则表达式", exact: true })
+    .click();
+  await options.getByLabel("站点主机名", { exact: true }).fill("www.baidu.com");
+  await options.getByLabel("查找内容", { exact: true }).fill("([?&]wd=)[^&#]*");
+  await options
+    .getByLabel("替换内容", { exact: true })
+    .fill("$1%E6%B5%8B%E8%AF%95");
+  const dialog = options.getByRole("dialog");
+  await dialog.getByLabel("测试 URL", { exact: true }).fill(source);
+  // 保留安全策略错误，回归失败时能区分表达式不匹配与 Worker 资源无法加载。
+  const errors: string[] = [];
+  const captureError = (message: import("@playwright/test").ConsoleMessage) => {
+    if (message.type() === "error") errors.push(message.text());
+  };
+  options.on("console", captureError);
+  try {
+    await dialog.getByRole("button", { name: "测试替换", exact: true }).click();
+    await expect(dialog.getByTestId("test-target")).toHaveText(
+      source.replace("wd=%E6%90%9C%E7%B4%A2&", "wd=%E6%B5%8B%E8%AF%95&"),
+    );
+    expect(errors).toEqual([]);
+  } finally {
+    options.off("console", captureError);
+    if (errors.length) console.error(errors.join("\n"));
+  }
+  await options.getByRole("button", { name: "取消", exact: true }).click();
+  await options.getByRole("button", { name: "放弃修改", exact: true }).click();
+});
+
 /** 后续场景在 UI CRUD 已验证后，直接发送同一公开消息命令以聚焦运行行为。 */
 async function configure(changes: Record<string, unknown>): Promise<void> {
   const reply = await options.evaluate(async (patch) => {
@@ -217,9 +267,12 @@ test("hash-only 替换重新加载文档，普通导航无额外刷新", async (
     location.hash = "old";
   });
   await expect(page).toHaveURL(`${origin}/hash#new`);
-  await expect
-    .poll(() => page.evaluate(() => (window as any).unsavedMarker))
-    .toBeUndefined();
+  // 补刷会销毁旧文档的执行上下文，整个断言一并重试，直到新文档中临时标记消失。
+  await expect(async () => {
+    expect(
+      await page.evaluate(() => (window as any).unsavedMarker),
+    ).toBeUndefined();
+  }).toPass({ timeout: 8000 });
   await page.close();
 });
 

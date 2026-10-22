@@ -1,4 +1,4 @@
-import RegexWorker from "./worker?worker";
+import { browser } from "wxt/browser";
 import type { RegexExecutor } from "../domain/types";
 import type { RegexReply } from "../platform/messages";
 
@@ -8,7 +8,9 @@ import type { RegexReply } from "../platform/messages";
  */
 export const isolatedRegex: RegexExecutor = (request) =>
   new Promise((resolve, reject) => {
-    const worker = new RegexWorker();
+    // Vite 的 ?worker 在开发模式指向 HTTP 服务，会被扩展的 worker-src 'self' 拦截。
+    // 使用 WXT 独立脚本入口：开发和生产均生成本地文件，不依赖跨源加载或放宽 CSP。
+    const worker = new Worker(browser.runtime.getURL("/regex-worker.js"));
     let timer = setTimeout(
       () => finish(new Error("正则工作线程启动失败，请重试。")),
       5000,
