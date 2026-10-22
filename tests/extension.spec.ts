@@ -1,0 +1,338 @@
+import {
+  test,
+  expect,
+  chromium,
+  type BrowserContext,
+  type Page,
+} from "@playwright/test";
+import { createServer, type Server } from "node:http";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+/** 实际加载构建插件，页面与后台都走真实 Chrome API，避免模拟持久化行为。 */
+let context: BrowserContext;
+let options: Page;
+let extensionUrl: string;
+let profile: string;
+let server: Server;
+let origin: string;
+let extensionPath: string;
+/** 页面脚本错误单独收集，不能只依据地址变化判断 UI 正常。 */
+const pageErrors: string[] = [];
+
+test.describe.configure({ mode: "serial" });
+
+test.beforeAll(async () => {
+  server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    response.end("<!doctype html><title>替换测试页面</title><h1>测试站点</h1>");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw new Error("测试服务启动失败");
+  origin = `http://127.0.0.1:${address.port}`;
+  profile = await mkdtemp(path.join(tmpdir(), "replace-url-test-"));
+  extensionPath = await mkdtemp(path.join(tmpdir(), "replace-url-build-"));
+  await cp(path.resolve(".output/chrome-mv3"), extensionPath, {
+    recursive: true,
+  });
+  // 无头 Chrome 无法点击系统级授权确认；仅给测试副本预授本机测试站点。
+  // 生产 manifest 保持 optional_host_permissions，不改变正式安装行为。
+  const manifestPath = path.join(extensionPath, "manifest.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  manifest.host_permissions = ["http://127.0.0.1/*", "https://127.0.0.1/*"];
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  context = await chromium.launchPersistentContext(profile, {
+    channel: "chrome",
+    headless: true,
+    ignoreDefaultArgs: ["--disable-extensions"],
+    args: ["--enable-unsafe-extension-debugging"],
+  });
+  // 新版 Chrome 不再接受 load-extension 命令行参数，使用官方 CDP 测试加载入口。
+  const cdp = await context.browser()!.newBrowserCDPSession();
+  const extension = await cdp.send("Extensions.loadUnpacked", {
+    path: extensionPath,
+  });
+  extensionUrl = `chrome-extension://${extension.id}`;
+  options = await context.newPage();
+  options.on("pageerror", (error) => pageErrors.push(error.message));
+  await options.goto(`${extensionUrl}/options.html`);
+});
+
+test.afterAll(async () => {
+  await context?.close();
+  await new Promise<void>((resolve) => server?.close(() => resolve()));
+  if (profile) await rm(profile, { recursive: true, force: true });
+  if (extensionPath) await rm(extensionPath, { recursive: true, force: true });
+});
+
+test("保存两个替换、默认第一项、切换后刷新仍保留选择", async () => {
+  for (const [name, search, replacement] of [
+    ["规则一", "aaa", "bbb"],
+    ["规则二", "11", "222"],
+  ] as const) {
+    await options
+      .getByRole("button", { name: "新增规则", exact: true })
+      .click();
+    await options.getByLabel("规则名称", { exact: true }).fill(name);
+    await options.getByLabel("查找内容", { exact: true }).fill(search);
+    await options.getByLabel("替换内容", { exact: true }).fill(replacement);
+    await options.getByLabel("站点主机名", { exact: true }).fill("127.0.0.1");
+    await options
+      .getByRole("button", { name: "保存规则", exact: true })
+      .click();
+    await expect(options.getByRole("dialog")).toHaveCount(0);
+  }
+  await expect(
+    options.locator('[data-testid="rule-row"]').first(),
+  ).toHaveAttribute("data-selected", "true");
+  await options
+    .getByRole("button", { name: "选用规则二", exact: true })
+    .click();
+  await options.reload();
+  await expect(
+    options.locator('[data-testid="rule-row"]').nth(1),
+  ).toHaveAttribute("data-selected", "true");
+  await options.screenshot({
+    path: "test-results/options.png",
+    fullPage: true,
+    animations: "disabled",
+  });
+});
+
+test("当前规则在实际导航与 SPA 地址变化中生效，未选中项不运行", async () => {
+  // 这里使用测试副本预授权，所有检测和导航仍运行真实 Chrome API。
+  const page = await context.newPage();
+  await page.goto(`${origin}/aaa/11`);
+  await expect(page).toHaveURL(`${origin}/aaa/222`);
+  await page.evaluate(() => history.pushState({}, "", "/aaa/11?spa=1"));
+  await expect(page).toHaveURL(`${origin}/aaa/222?spa=1`);
+  await page.close();
+});
+
+test("正则预览支持捕获组，灾难正则超时后页面仍响应", async () => {
+  await options.getByRole("button", { name: "新增规则", exact: true }).click();
+  await options.getByLabel("规则名称", { exact: true }).fill("正则测试");
+  await options
+    .locator(".el-select__wrapper")
+    .filter({
+      has: options.getByRole("combobox", { name: "替换类型", exact: true }),
+    })
+    .click();
+  await options
+    .getByRole("option", { name: "正则表达式", exact: true })
+    .click();
+  await options.getByLabel("站点主机名", { exact: true }).fill("example.com");
+  await options
+    .getByLabel("查找内容", { exact: true })
+    .fill("^https://example\\.com/article/(\\d+)$");
+  await options
+    .getByLabel("替换内容", { exact: true })
+    .fill("https://example.com/posts/$1");
+  const dialog = options.getByRole("dialog");
+  await dialog
+    .getByLabel("测试 URL", { exact: true })
+    .fill("https://example.com/article/123");
+  await dialog.getByRole("button", { name: "测试替换", exact: true }).click();
+  await expect(dialog.getByTestId("test-target")).toHaveText(
+    "https://example.com/posts/123",
+  );
+  await options.getByLabel("查找内容", { exact: true }).fill("(a+)+$");
+  await dialog
+    .getByLabel("测试 URL", { exact: true })
+    .fill(`https://example.com/${"a".repeat(100)}!`);
+  await dialog.getByRole("button", { name: "测试替换", exact: true }).click();
+  await expect(dialog.getByTestId("test-message")).toContainText("超时");
+  await expect(
+    options.getByRole("button", { name: "保存规则", exact: true }),
+  ).toBeEnabled();
+  await options.getByRole("button", { name: "取消", exact: true }).click();
+  await options.getByRole("button", { name: "放弃修改", exact: true }).click();
+});
+
+/** 后续场景在 UI CRUD 已验证后，直接发送同一公开消息命令以聚焦运行行为。 */
+async function configure(changes: Record<string, unknown>): Promise<void> {
+  const reply = await options.evaluate(async (patch) => {
+    const api = (globalThis as any).chrome;
+    const snapshot = await api.runtime.sendMessage({
+      target: "background",
+      type: "snapshot",
+    });
+    const current = snapshot.data.config.rules.find(
+      (rule: any) => rule.id === snapshot.data.config.selectedRuleId,
+    );
+    return api.runtime.sendMessage({
+      target: "background",
+      type: "command",
+      command: {
+        type: "save-rule",
+        rule: { ...current, ...patch, pausedReason: undefined },
+      },
+    });
+  }, changes);
+  expect(reply.ok).toBe(true);
+}
+
+test("后台 offscreen 正则自动跳转并在超时时暂停选中规则", async () => {
+  await configure({
+    kind: "regex",
+    search: "^http://127\\.0\\.0\\.1:(\\d+)/source/(\\d+)$",
+    replacement: "http://127.0.0.1:$1/target/$2",
+    flags: "",
+  });
+  const page = await context.newPage();
+  await page.goto(`${origin}/source/42`);
+  await expect(page).toHaveURL(`${origin}/target/42`);
+  await configure({ search: "(a+)+$", replacement: "done" });
+  await page.goto(`${origin}/${"a".repeat(100)}!`);
+  await expect
+    .poll(async () =>
+      options.evaluate(async () => {
+        const reply = await (globalThis as any).chrome.runtime.sendMessage({
+          target: "background",
+          type: "snapshot",
+        });
+        return reply.data.config.rules.find(
+          (rule: any) => rule.id === reply.data.config.selectedRuleId,
+        ).pausedReason;
+      }),
+    )
+    .toContain("超时");
+  await page.close();
+});
+
+test("hash-only 替换重新加载文档，普通导航无额外刷新", async () => {
+  await configure({
+    kind: "text",
+    search: "#old",
+    replacement: "#new",
+    flags: "",
+  });
+  const page = await context.newPage();
+  await page.goto(`${origin}/hash`);
+  await page.evaluate(() => {
+    (window as any).unsavedMarker = true;
+    location.hash = "old";
+  });
+  await expect(page).toHaveURL(`${origin}/hash#new`);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).unsavedMarker))
+    .toBeUndefined();
+  await page.close();
+});
+
+test("站点暂停、次数保护和弹窗状态可用", async () => {
+  await configure({
+    kind: "regex",
+    search: "/chain(?:/x)*$",
+    replacement: "$&/x",
+    flags: "",
+  });
+  const page = await context.newPage();
+  await page.goto(`${origin}/chain`);
+  await expect(page).toHaveURL(`${origin}/chain/x/x/x`);
+  await expect
+    .poll(async () =>
+      options.evaluate(async () => {
+        const reply = await (globalThis as any).chrome.runtime.sendMessage({
+          target: "background",
+          type: "snapshot",
+        });
+        return reply.data.session.records.some(
+          (record: any) => record.status === "protected",
+        );
+      }),
+    )
+    .toBe(true);
+  await options.evaluate(() =>
+    (globalThis as any).chrome.runtime.sendMessage({
+      target: "background",
+      type: "pause-host",
+      host: "127.0.0.1",
+      paused: true,
+    }),
+  );
+  await options.getByLabel("测试 URL", { exact: true }).fill(`${origin}/chain`);
+  await expect(
+    options.getByText("当前测试站点已暂停。 可以预览，当前不会自动执行。"),
+  ).toBeVisible();
+  const popup = await context.newPage();
+  await popup.setViewportSize({ width: 420, height: 700 });
+  popup.on("pageerror", (error) => pageErrors.push(error.message));
+  await popup.goto(`${extensionUrl}/popup.html`);
+  await expect(
+    popup.getByText("当前使用的规则", { exact: true }),
+  ).toBeVisible();
+  await expect(popup.getByRole("button", { name: "管理规则 →" })).toBeVisible();
+  await popup.screenshot({
+    path: "test-results/popup.png",
+    fullPage: true,
+    animations: "disabled",
+  });
+  await popup.close();
+  await page.close();
+  expect(pageErrors).toEqual([]);
+});
+
+test("浏览器重启恢复选中项，重命名排序保持身份，删除选中项回退第一项", async () => {
+  const before = await options.evaluate(
+    async () =>
+      (
+        await (globalThis as any).chrome.runtime.sendMessage({
+          target: "background",
+          type: "snapshot",
+        })
+      ).data,
+  );
+  expect(before.config.rules[1].id).toBe(before.config.selectedRuleId);
+  await context.close();
+  context = await chromium.launchPersistentContext(profile, {
+    channel: "chrome",
+    headless: true,
+    ignoreDefaultArgs: ["--disable-extensions"],
+    args: ["--enable-unsafe-extension-debugging"],
+  });
+  const cdp = await context.browser()!.newBrowserCDPSession();
+  const extension = await cdp.send("Extensions.loadUnpacked", {
+    path: extensionPath,
+  });
+  extensionUrl = `chrome-extension://${extension.id}`;
+  options = await context.newPage();
+  options.on("pageerror", (error) => pageErrors.push(error.message));
+  await options.goto(`${extensionUrl}/options.html`);
+  await expect(
+    options.locator('[data-testid="rule-row"]').nth(1),
+  ).toHaveAttribute("data-selected", "true");
+  const after = await options.evaluate(
+    async () =>
+      (
+        await (globalThis as any).chrome.runtime.sendMessage({
+          target: "background",
+          type: "snapshot",
+        })
+      ).data,
+  );
+  expect(after.config.selectedRuleId).toBe(before.config.selectedRuleId);
+  expect(after.session.pausedHosts).toEqual([]);
+  expect(after.session.records).toEqual([]);
+  await options
+    .locator('[data-selected="true"]')
+    .getByRole("button", { name: "编辑", exact: true })
+    .click();
+  await options.getByLabel("规则名称", { exact: true }).fill("已重命名的规则");
+  await options.getByRole("button", { name: "保存规则", exact: true }).click();
+  await expect(options.getByRole("dialog")).toHaveCount(0);
+  await options.getByRole("button", { name: "上移已重命名的规则" }).click();
+  await expect(
+    options.locator('[data-testid="rule-row"]').first(),
+  ).toHaveAttribute("data-selected", "true");
+  await options.getByRole("button", { name: "删除已重命名的规则" }).click();
+  await options.getByRole("button", { name: "确认删除", exact: true }).click();
+  await expect(options.locator('[data-testid="rule-row"]')).toHaveCount(1);
+  await expect(
+    options.locator('[data-testid="rule-row"]').first(),
+  ).toHaveAttribute("data-selected", "true");
+  expect(pageErrors).toEqual([]);
+});

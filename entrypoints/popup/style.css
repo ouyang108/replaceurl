@@ -1,0 +1,70 @@
+/* 固定宽度避免弹窗读取数据后抖动。 */
+body {
+  width: 420px;
+  min-width: 420px;
+}
+.popup-shell {
+  background: #fff;
+}
+.popup-main {
+  padding: 22px;
+}
+.popup-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 22px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+.current-page {
+  border-top: 1px solid var(--line);
+  margin-top: 22px;
+  padding-top: 22px;
+}
+.current-page h3 {
+  margin: 8px 0;
+  font-size: 19px;
+  overflow-wrap: anywhere;
+}
+.current-url {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.page-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 18px 0;
+  font-size: 13px;
+}
+.page-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 3px;
+  margin-top: 7px;
+}
+.page-controls .el-button + .el-button {
+  margin-left: 0;
+}
+.recent-result {
+  background: var(--surface);
+  border-radius: 10px;
+  margin: 14px 0;
+  padding: 12px;
+  font-size: 12px;
+}
+.recent-result small,
+.recent-result strong {
+  display: block;
+  margin-bottom: 5px;
+}
+.recent-result small {
+  color: var(--muted);
+}
+.recent-result p {
+  margin: 0;
+}
