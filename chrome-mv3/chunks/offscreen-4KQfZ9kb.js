@@ -1,0 +1,1 @@
+import{a as e,o as t,t as n}from"./rules-CVt-qpe4.js";function r(e){if(!e||typeof e!=`object`)return!1;let t=e;return(t.target===`background`||t.target===`offscreen`)&&typeof t.type==`string`}t.runtime.onMessage.addListener((i,a)=>{if(a.id===t.runtime.id&&r(i)&&i.target===`offscreen`&&i.type===`regex`)return e(i.request).then(e=>({ok:!0,data:e}),e=>({ok:!1,error:n(e)}))});
