@@ -91,3 +91,7 @@ tests/                单元/存储/竞态和真实 Chrome 测试
 ```
 
 主要接口及复杂逻辑含中文注释。开发前的已有文件备份保留于 `.backups/2026-10-22-development`，不进入插件构建产物。
+
+
+replace-url-1.0.0-chrome.zip 用于chrome插件，直接解压放入扩展管理页即可
+replace-url-1.0.0-firefox.zip 用于firefox插件，直接解压放入扩展管理页即可
