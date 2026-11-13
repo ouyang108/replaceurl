@@ -94,4 +94,65 @@ describe("本地持久化提交边界", () => {
     );
     expect((await readConfig()).rules[0]?.pausedReason).toBeUndefined();
   });
+
+  it("导入规则与原规则一起持久化并保留当前选择", async () => {
+    await initializeConfig();
+    const first = {
+      ...newRule("example.com"),
+      id: "first",
+      name: "现有规则",
+      search: "aaa",
+      replacement: "bbb",
+    };
+    await mutateConfig({ type: "save-rule", rule: first });
+    const saved = await mutateConfig({
+      type: "import-rules",
+      rules: [
+        {
+          ...first,
+          id: "foreign-id",
+          name: "导入规则",
+          search: "xyz",
+        },
+      ],
+    });
+
+    expect(saved.rules.map((rule) => rule.name)).toEqual([
+      "现有规则",
+      "导入规则",
+    ]);
+    expect(saved.rules[1]?.id).not.toBe("foreign-id");
+    expect((await readConfig()).rules).toEqual(saved.rules);
+    expect(saved.selectedRuleId).toBe("first");
+  });
+
+  it("导入中存在一条无效规则时不写入任何规则", async () => {
+    await initializeConfig();
+    const first = {
+      ...newRule("example.com"),
+      id: "first",
+      name: "现有规则",
+      search: "aaa",
+      replacement: "bbb",
+    };
+    await mutateConfig({ type: "save-rule", rule: first });
+    const before = await readConfig();
+
+    await expect(
+      mutateConfig({
+        type: "import-rules",
+        rules: [
+          { ...first, id: "valid", name: "有效规则" },
+          {
+            ...first,
+            id: "invalid",
+            name: "无效正则",
+            kind: "regex",
+            search: "(",
+          },
+        ],
+      }),
+    ).rejects.toThrow("第 2 条导入规则无效");
+    expect(await readConfig()).toEqual(before);
+  });
 });

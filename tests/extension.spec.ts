@@ -389,3 +389,73 @@ test("浏览器重启恢复选中项，重命名排序保持身份，删除选�
   ).toHaveAttribute("data-selected", "true");
   expect(pageErrors).toEqual([]);
 });
+
+test("导出全部或勾选规则，并将所选规则追加导入", async () => {
+  await options.getByRole("button", { name: "新增规则", exact: true }).click();
+  await options.getByLabel("规则名称", { exact: true }).fill("已有规则");
+  await options.getByLabel("查找内容", { exact: true }).fill("aaa");
+  await options.getByLabel("替换内容", { exact: true }).fill("bbb");
+  await options.getByLabel("站点主机名", { exact: true }).fill("example.com");
+  await options.getByRole("button", { name: "保存规则", exact: true }).click();
+
+  await options.getByRole("button", { name: "新增规则", exact: true }).click();
+  await options
+    .getByLabel("规则名称", { exact: true })
+    .fill("跨浏览器迁移规则");
+  await options.getByLabel("查找内容", { exact: true }).fill("11");
+  await options.getByLabel("替换内容", { exact: true }).fill("222");
+  await options.getByLabel("站点主机名", { exact: true }).fill("example.com");
+  await options.getByRole("button", { name: "保存规则", exact: true }).click();
+
+  const baseline = await options.evaluate(
+    async () =>
+      (
+        await (globalThis as any).chrome.runtime.sendMessage({
+          target: "background",
+          type: "snapshot",
+        })
+      ).data.config,
+  );
+  const allDownload = options.waitForEvent("download");
+  await options.getByRole("button", { name: "导出全部", exact: true }).click();
+  const allFile = await allDownload;
+  const allPath = path.join(profile, "all-rules.json");
+  await allFile.saveAs(allPath);
+  expect(JSON.parse(await readFile(allPath, "utf8")).rules).toHaveLength(
+    baseline.rules.length,
+  );
+
+  await options.getByRole("button", { name: "选择导出", exact: true }).click();
+  await options
+    .locator(".el-table__row")
+    .filter({ hasText: "跨浏览器迁移规则" })
+    .locator(".el-checkbox__inner")
+    .click();
+  const selectedDownload = options.waitForEvent("download");
+  await options
+    .getByRole("button", { name: "导出所选（1）", exact: true })
+    .click();
+  const selectedFile = await selectedDownload;
+  const selectedPath = path.join(profile, "selected-rule.json");
+  await selectedFile.saveAs(selectedPath);
+  const bundle = JSON.parse(await readFile(selectedPath, "utf8"));
+  expect(bundle.rules).toHaveLength(1);
+  expect(bundle.rules[0].name).toBe("跨浏览器迁移规则");
+
+  await options.getByTestId("rule-import-input").setInputFiles(selectedPath);
+  await expect(options.locator('[data-testid="rule-row"]')).toHaveCount(
+    baseline.rules.length + 1,
+  );
+  const after = await options.evaluate(
+    async () =>
+      (
+        await (globalThis as any).chrome.runtime.sendMessage({
+          target: "background",
+          type: "snapshot",
+        })
+      ).data.config,
+  );
+  expect(after.selectedRuleId).toBe(baseline.selectedRuleId);
+  expect(after.rules.at(-1).name).toBe("跨浏览器迁移规则");
+  expect(after.rules.at(-1).id).not.toBe(bundle.rules[0].id);
+});

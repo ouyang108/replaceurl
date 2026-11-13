@@ -48,6 +48,7 @@ export interface Config {
 /** 页面提交意图，由后台串行读取最新配置后应用，避免旧页面覆盖其他编辑。 */
 export type ConfigCommand =
   | { type: "save-rule"; rule: Rule }
+  | { type: "import-rules"; rules: Rule[] }
   | { type: "delete-rule"; id: string }
   | { type: "select-rule"; id: string }
   | { type: "move-rule"; id: string; direction: -1 | 1 }

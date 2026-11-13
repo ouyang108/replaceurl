@@ -7,6 +7,7 @@ import RuleList from "../../components/RuleList.vue";
 import RuleEditor from "../../components/RuleEditor.vue";
 import RuleTester from "../../components/RuleTester.vue";
 import ExecutionLog from "../../components/ExecutionLog.vue";
+import RuleTransfer from "../../components/RuleTransfer.vue";
 import { useExtensionState } from "../../src/composables/useExtensionState";
 import { useRulePermissions } from "../../src/composables/useRulePermissions";
 import { requestRulePermission } from "../../src/platform/permissions";
@@ -45,6 +46,14 @@ function edit(rule?: Rule) {
 async function save(rule: Rule) {
   const result = await command({ type: "save-rule", rule }, "规则已保存");
   if (result) editorOpen.value = false;
+}
+
+/** 导入由后台串行追加，只有持久化成功后才显示成功状态。 */
+async function importRules(imported: Rule[]) {
+  await command(
+    { type: "import-rules", rules: imported },
+    `已导入 ${imported.length} 条规则`,
+  );
 }
 
 /** 在用户直接点击的调用栈内请求授权，不能先等待后台响应。 */
@@ -111,6 +120,11 @@ async function remove(rule: Rule) {
                 <p class="muted helper">排序只改变展示顺序，当前选择保持不变</p>
               </div>
             </div>
+            <RuleTransfer
+              :rules="rules"
+              :disabled="busy || !ready"
+              @import="importRules"
+            />
             <RuleList
               :config="config"
               :granted="granted"

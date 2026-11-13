@@ -224,6 +224,44 @@ describe("多规则保存及选中项持久化语义", () => {
     ).toThrow();
     expect(config.rules[0]?.search).toBe("aaa");
   });
+
+  it("导入规则时追加到现有列表、重新分配 ID 并保留当前选择", () => {
+    const current = applyCommand(emptyConfig(), {
+      type: "save-rule",
+      rule: rule(),
+    });
+    const imported = applyCommand(current, {
+      type: "import-rules",
+      rules: [rule({ id: "first", name: "导入规则", search: "xyz" })],
+    });
+
+    expect(imported.rules).toHaveLength(2);
+    expect(imported.rules[1]).toMatchObject({
+      name: "导入规则",
+      search: "xyz",
+      enabled: true,
+    });
+    expect(imported.rules[1]?.id).not.toBe("first");
+    expect(imported.selectedRuleId).toBe("first");
+  });
+
+  it("导入超过 100 条上限时整批失败且原配置不变", () => {
+    const current = {
+      ...emptyConfig(),
+      rules: Array.from({ length: 100 }, (_, index) =>
+        rule({ id: `rule-${index}`, name: `规则${index}` }),
+      ),
+      selectedRuleId: "rule-0",
+    };
+
+    expect(() =>
+      applyCommand(current, {
+        type: "import-rules",
+        rules: [rule({ id: "imported" })],
+      }),
+    ).toThrow("最多保存 100 条规则");
+    expect(current.rules).toHaveLength(100);
+  });
 });
 
 describe("标签页跳转保护", () => {

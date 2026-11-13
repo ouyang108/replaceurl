@@ -72,6 +72,34 @@ export function applyCommand(current: Config, command: ConfigCommand): Config {
       }
       break;
     }
+    case "import-rules": {
+      if (!Array.isArray(command.rules) || command.rules.length === 0)
+        throw new Error("导入文件中没有可用规则。");
+      if (next.rules.length + command.rules.length > 100)
+        throw new Error("最多保存 100 条规则，请先删除部分规则后重试。");
+
+      // 先验证整批数据，再统一写入，确保坏文件不会造成部分导入。
+      const imported = command.rules.map((candidate, index) => {
+        if (!candidate || typeof candidate !== "object")
+          throw new Error(`第 ${index + 1} 条导入规则格式无效。`);
+        const normalized = structuredClone(candidate);
+        normalized.id = crypto.randomUUID();
+        normalized.name = normalized.name.trim();
+        normalized.hosts = normalized.hosts.map((host) =>
+          host.trim().toLowerCase(),
+        );
+        normalized.updatedAt = Date.now();
+        delete normalized.pausedReason;
+        const errors = validateRule(normalized);
+        if (errors.length)
+          throw new Error(
+            `第 ${index + 1} 条导入规则无效：${errors.join(" ")}`,
+          );
+        return normalized;
+      });
+      next.rules.push(...imported);
+      break;
+    }
     case "delete-rule":
       find(command.id);
       next.rules = next.rules.filter((rule) => rule.id !== command.id);
