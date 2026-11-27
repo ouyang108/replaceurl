@@ -122,3 +122,49 @@ it("最终标签页查询较慢时切换配置，不能使用先返回的旧配�
   await scheduleNavigation(1, io.url, Promise.resolve());
   expect(io.navigations).toEqual([]);
 });
+
+it("全部模式匹配其他网站规则并按优先级只导航一次", async () => {
+  const { mutateConfig, readConfig } =
+    await import("../src/platform/config-store");
+  const { newRule } = await import("../src/domain/rules");
+  const { scheduleNavigation } = await import("../src/background/processor");
+  const first = (await readConfig()).selectedRuleId;
+  for (const [id, replacement] of [
+    ["other", "first"],
+    ["lower", "second"],
+  ]) {
+    await mutateConfig({
+      type: "save-rule",
+      rule: {
+        ...newRule("other.test"),
+        id: id!,
+        name: id!,
+        search: "aaa",
+        replacement: replacement!,
+      },
+    });
+  }
+  await mutateConfig({ type: "set-execution-mode", mode: "all" });
+  io.url = "https://other.test/aaa";
+  await scheduleNavigation(1, io.url, Promise.resolve());
+  expect(io.navigations).toEqual(["https://other.test/first"]);
+  expect((await readConfig()).selectedRuleId).toBe(first);
+});
+
+it("多选计算后取消勾选，旧结果不能导航且不留下循环预留", async () => {
+  const { mutateConfig, readConfig } =
+    await import("../src/platform/config-store");
+  const { scheduleNavigation } = await import("../src/background/processor");
+  const id = (await readConfig()).selectedRuleId!;
+  await mutateConfig({ type: "set-execution-mode", mode: "multiple" });
+  await mutateConfig({ type: "select-rules", ids: [id] });
+  // 最终标签页查询与取消勾选交错，模拟用户在导航前改变参与项。
+  io.onFinalTabGet = async () => {
+    await mutateConfig({ type: "set-rule-participation", id, selected: false });
+  };
+  await scheduleNavigation(1, io.url, Promise.resolve());
+  expect(io.navigations).toEqual([]);
+  await mutateConfig({ type: "set-rule-participation", id, selected: true });
+  await scheduleNavigation(1, io.url, Promise.resolve());
+  expect(io.navigations).toEqual(["https://example.com/bbb"]);
+});

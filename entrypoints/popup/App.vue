@@ -15,7 +15,6 @@ const {
   ready,
   busy,
   error,
-  currentRule,
   permissionRevision,
   perform,
   command,
@@ -56,11 +55,11 @@ function openOptions() {
       <RuleSelector
         :config="config"
         :disabled="busy"
+        @command="command($event, '运行配置已保存')"
         @select="command({ type: 'select-rule', id: $event }, '当前选择已保存')"
       /><CurrentPage
         :config="config"
         :session="session"
-        :rule="currentRule"
         :busy="busy"
         :permission-revision="permissionRevision"
         @execute="execute"

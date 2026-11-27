@@ -37,6 +37,34 @@ beforeEach(() => {
 });
 
 describe("本地持久化提交边界", () => {
+  it("多选并发勾选不丢项，模式持久化，写入失败保留原选择", async () => {
+    await initializeConfig();
+    const rule = {
+      ...newRule("example.com"),
+      name: "持久化测试",
+      search: "old",
+      replacement: "new",
+    };
+    await mutateConfig({ type: "save-rule", rule: { ...rule, id: "a" } });
+    await mutateConfig({ type: "save-rule", rule: { ...rule, id: "b" } });
+    await Promise.all([
+      mutateConfig({ type: "set-execution-mode", mode: "multiple" }),
+      mutateConfig({ type: "set-rule-participation", id: "a", selected: true }),
+      mutateConfig({ type: "set-rule-participation", id: "b", selected: true }),
+    ]);
+    // 重新初始化模拟后台恢复；数据必须来自已落盘快照。
+    const saved = await initializeConfig();
+    expect(saved.executionMode).toBe("multiple");
+    expect(saved.selectedRuleIds).toEqual(["a", "b"]);
+    storage.failNext = true;
+    await expect(
+      mutateConfig({ type: "select-rules", ids: [] }),
+    ).rejects.toThrow("写入失败");
+    expect((await readConfig()).selectedRuleIds).toEqual(["a", "b"]);
+    await mutateConfig({ type: "select-rules", ids: [] });
+    expect((await initializeConfig()).selectedRuleIds).toEqual([]);
+  });
+
   it("写入失败仍保留原选择，之后的操作不会被失败队列阻塞", async () => {
     await initializeConfig();
     const first = {

@@ -8,7 +8,8 @@ export default defineConfig({
   modules: ["@wxt-dev/module-vue"],
   manifest: {
     name: "Replace URL · 地址替换",
-    description: "保存多条替换规则，选择一项自动替换网页地址，支持正则表达式。",
+    description:
+      "保存多条替换规则，支持单条、多条或全部参与，按优先级自动替换网页地址，支持正则表达式。",
     minimum_chrome_version: "116",
     permissions: ["storage", "tabs", "webNavigation", "offscreen"],
     optional_host_permissions: ["http://*/*", "https://*/*"],

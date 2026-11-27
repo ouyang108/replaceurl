@@ -9,6 +9,8 @@ export function emptyConfig(): Config {
     enabled: true,
     rules: [],
     selectedRuleId: null,
+    executionMode: "single",
+    selectedRuleIds: [],
   };
 }
 
@@ -31,13 +33,27 @@ export function restoreConfig(value: unknown): Config {
       throw new Error("本地规则配置损坏，请保留数据并检查。");
     ids.add(rule.id);
   }
+  const executionMode = config.executionMode ?? "single";
+  if (
+    !["single", "multiple", "all"].includes(executionMode) ||
+    (config.selectedRuleIds !== undefined &&
+      (!Array.isArray(config.selectedRuleIds) ||
+        config.selectedRuleIds.some((id) => typeof id !== "string")))
+  )
+    throw new Error("规则运行模式或多选配置无效。");
+  const selectedRuleId = ids.has(config.selectedRuleId ?? "")
+    ? config.selectedRuleId
+    : (config.rules[0]?.id ?? null);
   return {
     ...structuredClone(config),
-    selectedRuleId: config.rules.some(
-      (rule) => rule.id === config.selectedRuleId,
-    )
-      ? config.selectedRuleId
-      : (config.rules[0]?.id ?? null),
+    selectedRuleId,
+    executionMode,
+    // 只在旧快照没有多选字段时继承单选项；显式清空后不能自动回退。
+    selectedRuleIds: [
+      ...new Set(
+        config.selectedRuleIds ?? (selectedRuleId ? [selectedRuleId] : []),
+      ),
+    ].filter((id) => ids.has(id)),
   };
 }
 
@@ -55,6 +71,30 @@ export function applyCommand(current: Config, command: ConfigCommand): Config {
     return found;
   };
   switch (command.type) {
+    case "set-execution-mode":
+      if (!["single", "multiple", "all"].includes(command.mode))
+        throw new Error("运行模式无效。");
+      next.executionMode = command.mode;
+      break;
+    case "select-rules":
+      if (!Array.isArray(command.ids) || command.ids.length > 100)
+        throw new Error("多选规则列表无效。");
+      command.ids.forEach(find);
+      next.selectedRuleIds = [...new Set(command.ids)];
+      break;
+    case "set-rule-participation":
+      find(command.id);
+      if (typeof command.selected !== "boolean")
+        throw new Error("选择状态无效。");
+      next.selectedRuleIds = (next.selectedRuleIds ?? []).filter(
+        (id) => id !== command.id,
+      );
+      if (command.selected) next.selectedRuleIds.push(command.id);
+      break;
+    case "pause-rules":
+      for (const item of command.rules)
+        find(item.id).pausedReason = item.reason;
+      break;
     case "save-rule": {
       const normalized = {
         ...command.rule,

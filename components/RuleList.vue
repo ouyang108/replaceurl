@@ -1,15 +1,21 @@
 <script setup lang="ts">
 import type { Config, Rule } from "../src/domain/types";
 import { KIND_LABELS } from "../src/domain/display";
+import { computed } from "vue";
+import { participatingRules } from "../src/domain/rule-selection";
 
 /** 列表不承担存储逻辑，所有操作交给父页面提交后台。 */
-defineProps<{
+const props = defineProps<{
   config: Config;
   granted: Record<string, boolean>;
   busy: boolean;
 }>();
+const participating = computed(
+  () => new Set(participatingRules(props.config).map((rule) => rule.id)),
+);
 defineEmits<{
   select: [id: string];
+  participate: [id: string, selected: boolean];
   edit: [rule: Rule];
   remove: [rule: Rule];
   toggle: [rule: Rule, enabled: boolean];
@@ -23,7 +29,7 @@ defineEmits<{
     <div class="empty-symbol">⇄</div>
     <h3>从第一条替换规则开始</h3>
     <p>
-      例如将 old.example.com 替换为 new.example.com。<br />保存多个方案，随时选择当前需要的一项。
+      例如将 old.example.com 替换为 new.example.com。<br />保存多个规则，按需选择单条、多条或全部运行。
     </p>
   </div>
   <div v-else class="rule-list">
@@ -31,9 +37,9 @@ defineEmits<{
       v-for="(rule, index) in config.rules"
       :key="rule.id"
       class="rule-row"
-      :class="{ selected: config.selectedRuleId === rule.id }"
+      :class="{ selected: participating.has(rule.id) }"
       data-testid="rule-row"
-      :data-selected="config.selectedRuleId === rule.id"
+      :data-selected="participating.has(rule.id)"
     >
       <div class="rule-row-heading">
         <div class="rule-title">
@@ -41,11 +47,8 @@ defineEmits<{
             String(index + 1).padStart(2, "0")
           }}</span
           ><strong>{{ rule.name }}</strong
-          ><el-tag
-            v-if="config.selectedRuleId === rule.id"
-            size="small"
-            effect="dark"
-            >当前使用</el-tag
+          ><el-tag v-if="participating.has(rule.id)" size="small" effect="dark"
+            >已参与</el-tag
           >
         </div>
         <el-switch
@@ -76,6 +79,7 @@ defineEmits<{
       <div class="row-actions">
         <div>
           <el-button
+            v-if="config.executionMode === 'single'"
             size="small"
             :type="config.selectedRuleId === rule.id ? 'primary' : 'default'"
             :disabled="busy || config.selectedRuleId === rule.id"
@@ -84,7 +88,16 @@ defineEmits<{
             >{{
               config.selectedRuleId === rule.id ? "已选用" : "选用"
             }}</el-button
-          ><el-button size="small" :disabled="busy" @click="$emit('edit', rule)"
+          >
+          <el-checkbox
+            v-else-if="config.executionMode === 'multiple'"
+            :model-value="participating.has(rule.id)"
+            :disabled="busy"
+            :aria-label="`参与执行${rule.name}`"
+            @change="$emit('participate', rule.id, Boolean($event))"
+            >参与执行</el-checkbox
+          >
+          <el-button size="small" :disabled="busy" @click="$emit('edit', rule)"
             >编辑</el-button
           ><el-button
             v-if="!granted[rule.id]"

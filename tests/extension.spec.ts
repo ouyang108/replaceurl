@@ -50,6 +50,7 @@ test.beforeAll(async ({}, testInfo) => {
     ...(manifest.host_permissions ?? []),
     "http://127.0.0.1/*",
     "https://127.0.0.1/*",
+    "http://localhost/*",
   ];
   await writeFile(manifestPath, JSON.stringify(manifest));
   context = await chromium.launchPersistentContext(profile, {
@@ -458,4 +459,235 @@ test("导出全部或勾选规则，并将所选规则追加导入", async () =>
   expect(after.selectedRuleId).toBe(baseline.selectedRuleId);
   expect(after.rules.at(-1).name).toBe("跨浏览器迁移规则");
   expect(after.rules.at(-1).id).not.toBe(bundle.rules[0].id);
+});
+
+test("多条和全部规则跨站点生效，优先级、空选择及弹窗状态持久化", async () => {
+  // 独立准备两站点和一个低优先级冲突项，可单独运行本场景。
+  await options.evaluate(async () => {
+    const api = (globalThis as any).chrome;
+    const snapshot = await api.runtime.sendMessage({
+      target: "background",
+      type: "snapshot",
+    });
+    for (const rule of snapshot.data.config.rules) {
+      await api.runtime.sendMessage({
+        target: "background",
+        type: "command",
+        command: { type: "delete-rule", id: rule.id },
+      });
+    }
+    for (const [id, host, replacement] of [
+      ["site-a", "127.0.0.1", "/first"],
+      ["site-b", "localhost", "/second"],
+      ["lower", "127.0.0.1", "/lower"],
+    ]) {
+      await api.runtime.sendMessage({
+        target: "background",
+        type: "command",
+        command: {
+          type: "save-rule",
+          rule: {
+            id,
+            name: id,
+            kind: "text",
+            enabled: true,
+            search: "/source",
+            replacement,
+            flags: "",
+            scope: "hosts",
+            hosts: [host],
+            replaceAll: false,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        },
+      });
+    }
+    for (const host of ["localhost", "127.0.0.1"]) {
+      await api.runtime.sendMessage({
+        target: "background",
+        type: "pause-host",
+        host,
+        paused: false,
+      });
+    }
+  });
+  await options
+    .locator(".el-radio-button__inner")
+    .filter({ hasText: /^多条规则$/ })
+    .click();
+  for (const name of ["site-a", "site-b"]) {
+    const checkbox = options.getByLabel(`参与执行${name}`, { exact: true });
+    if (!(await checkbox.isChecked()))
+      await options
+        .getByTestId("rule-row")
+        .filter({
+          has: options.locator("strong").getByText(name, { exact: true }),
+        })
+        .locator(".el-checkbox__inner")
+        .click();
+    await expect(checkbox).toBeChecked();
+  }
+  await options.reload();
+  await expect(
+    options.getByRole("radio", { name: "多条规则", exact: true }),
+  ).toBeChecked();
+  await expect(
+    options.getByLabel("参与执行site-b", { exact: true }),
+  ).toBeChecked();
+  const siteB = origin.replace("127.0.0.1", "localhost");
+  const pageA = await context.newPage();
+  const pageB = await context.newPage();
+  await pageA.goto(`${origin}/source`);
+  await expect(pageA).toHaveURL(`${origin}/first`);
+  await pageB.goto(`${siteB}/source`);
+  await expect(pageB).toHaveURL(`${siteB}/second`);
+  await pageA.close();
+  await pageB.close();
+
+  // 全部模式包括未勾选项；重排后的预览和实际导航必须选择同一条规则。
+  await options
+    .locator(".el-radio-button__inner")
+    .filter({ hasText: /^全部规则$/ })
+    .click();
+  await options.getByRole("button", { name: "上移lower", exact: true }).click();
+  await options.getByRole("button", { name: "上移lower", exact: true }).click();
+  await options
+    .getByLabel("测试 URL", { exact: true })
+    .fill(`${origin}/source`);
+  await options.getByRole("button", { name: "测试替换", exact: true }).click();
+  await expect(options.getByTestId("test-target")).toHaveText(
+    `${origin}/lower`,
+  );
+  await expect(options.getByTestId("matched-rule")).toHaveText(
+    "命中规则：lower",
+  );
+  const priorityPage = await context.newPage();
+  await priorityPage.goto(`${origin}/source`);
+  await expect(priorityPage).toHaveURL(`${origin}/lower`);
+  await priorityPage.close();
+
+  await options
+    .locator(".el-radio-button__inner")
+    .filter({ hasText: /^多条规则$/ })
+    .click();
+  for (const name of ["site-a", "site-b"]) {
+    const checkbox = options.getByLabel(`参与执行${name}`, { exact: true });
+    await options
+      .getByTestId("rule-row")
+      .filter({
+        has: options.locator("strong").getByText(name, { exact: true }),
+      })
+      .locator(".el-checkbox__inner")
+      .click();
+    await expect(checkbox).not.toBeChecked();
+  }
+  await options.reload();
+  await expect(options.locator('[data-selected="true"]')).toHaveCount(0);
+  const noRule = await context.newPage();
+  await noRule.goto(`${origin}/source`);
+  const popup = await context.newPage();
+  await popup.goto(`${extensionUrl}/popup.html`);
+  // 在普通网页保持活动状态时验证空多选，避免内部页面本身不可执行导致断言失真。
+  await noRule.bringToFront();
+  await expect(
+    popup.getByRole("radio", { name: "多条规则", exact: true }),
+  ).toBeChecked();
+  await expect(
+    popup.getByText("请先选择参与执行的规则", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    popup.getByRole("button", { name: "对当前页面执行一次", exact: true }),
+  ).toBeDisabled();
+  await expect(noRule).toHaveURL(`${origin}/source`);
+  await popup.setViewportSize({ width: 420, height: 850 });
+  await popup.screenshot({
+    path: "test-results/multi-rules-popup.png",
+    fullPage: true,
+    animations: "disabled",
+  });
+  await popup.close();
+  await noRule.close();
+  await options
+    .locator(".el-radio-button__inner")
+    .filter({ hasText: /^全部规则$/ })
+    .click();
+  await expect(
+    options.getByRole("radio", { name: "全部规则", exact: true }),
+  ).toBeChecked();
+  await options.screenshot({
+    path: "test-results/multi-rules.png",
+    fullPage: true,
+    animations: "disabled",
+  });
+  expect(pageErrors).toEqual([]);
+});
+
+test("全部模式跳过灾难正则，暂停超时项并执行后续正常规则", async () => {
+  await options.evaluate(async () => {
+    const api = (globalThis as any).chrome;
+    const snapshot = await api.runtime.sendMessage({
+      target: "background",
+      type: "snapshot",
+    });
+    for (const rule of snapshot.data.config.rules)
+      await api.runtime.sendMessage({
+        target: "background",
+        type: "command",
+        command: { type: "delete-rule", id: rule.id },
+      });
+    for (const [id, kind, search, replacement] of [
+      ["slow", "regex", "(a+)+$", "bad"],
+      ["safe", "text", "!", "?done=1"],
+    ]) {
+      await api.runtime.sendMessage({
+        target: "background",
+        type: "command",
+        command: {
+          type: "save-rule",
+          rule: {
+            id,
+            kind,
+            search,
+            replacement,
+            name: id,
+            enabled: true,
+            flags: "",
+            scope: "hosts",
+            hosts: ["127.0.0.1"],
+            replaceAll: false,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        },
+      });
+    }
+    await api.runtime.sendMessage({
+      target: "background",
+      type: "pause-host",
+      host: "127.0.0.1",
+      paused: false,
+    });
+    await api.runtime.sendMessage({
+      target: "background",
+      type: "command",
+      command: { type: "set-execution-mode", mode: "all" },
+    });
+  });
+  const page = await context.newPage();
+  const sourcePath = "a".repeat(100);
+  await page.goto(`${origin}/${sourcePath}!`);
+  await expect(page).toHaveURL(`${origin}/${sourcePath}?done=1`);
+  const config = await options.evaluate(
+    async () =>
+      (
+        await (globalThis as any).chrome.runtime.sendMessage({
+          target: "background",
+          type: "snapshot",
+        })
+      ).data.config,
+  );
+  expect(config.rules[0].pausedReason).toContain("超时");
+  expect(config.rules[1].pausedReason).toBeUndefined();
+  await page.close();
 });

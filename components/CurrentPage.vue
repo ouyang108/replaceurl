@@ -2,7 +2,11 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { browser } from "wxt/browser";
 import type { Config, Rule, SessionState } from "../src/domain/types";
-import { evaluateRule } from "../src/domain/rules";
+import { inScope } from "../src/domain/rules";
+import {
+  evaluateRules,
+  participatingRules,
+} from "../src/domain/rule-selection";
 import { hasSourcePermission } from "../src/platform/permissions";
 import { isolatedRegex } from "../src/regex/isolated";
 import { privateUrl } from "../src/domain/display";
@@ -11,7 +15,6 @@ import { privateUrl } from "../src/domain/display";
 const props = defineProps<{
   config: Config;
   session: SessionState;
-  rule?: Rule;
   busy: boolean;
   permissionRevision: number;
 }>();
@@ -33,6 +36,14 @@ const hostname = computed(() => {
   }
 });
 const supported = computed(() => /^https?:\/\//.test(tab.value.url ?? ""));
+/** 授权入口选择当前站点范围内的首条可运行规则，不为其他网站误申请权限。 */
+const candidates = computed(() =>
+  participatingRules(props.config).filter(
+    (rule) =>
+      rule.enabled && !rule.pausedReason && inScope(rule, hostname.value),
+  ),
+);
+const grantRule = computed(() => candidates.value[0]);
 const paused = computed(() =>
   props.session.pausedHosts.includes(hostname.value),
 );
@@ -47,10 +58,8 @@ const recent = computed(() =>
 const runnable = computed(
   () =>
     supported.value &&
-    !!props.rule &&
+    candidates.value.length > 0 &&
     props.config.enabled &&
-    props.rule.enabled &&
-    !props.rule.pausedReason &&
     sourceGranted.value &&
     !paused.value &&
     !protectedTab.value &&
@@ -80,13 +89,7 @@ onUnmounted(() => {
 });
 
 watch(
-  () => [
-    tab.value,
-    props.rule,
-    props.config.enabled,
-    props.session,
-    props.permissionRevision,
-  ],
+  () => [tab.value, props.config, props.session, props.permissionRevision],
   async () => {
     const current = ++generation;
     sourceGranted.value = false;
@@ -98,8 +101,8 @@ watch(
       status.value = "自动替换已全局关闭";
       return;
     }
-    if (!props.rule) {
-      status.value = "请先创建并选中一条规则";
+    if (!participatingRules(props.config).length) {
+      status.value = "请先选择参与执行的规则";
       return;
     }
     if (paused.value) {
@@ -110,8 +113,8 @@ watch(
       status.value = "此标签页已触发跳转保护";
       return;
     }
-    if (!props.rule.enabled || props.rule.pausedReason) {
-      status.value = props.rule.pausedReason || "当前规则已关闭";
+    if (!candidates.value.length) {
+      status.value = "当前站点没有已启用且未暂停的参与规则";
       return;
     }
     try {
@@ -122,15 +125,17 @@ watch(
         status.value = "源网站尚未授权";
         return;
       }
-      const result = await evaluateRule(
-        props.rule,
+      const evaluation = await evaluateRules(
+        props.config,
         tab.value.url!,
         isolatedRegex,
+        () => current === generation,
       );
       if (current !== generation) return;
+      const { result, rule } = evaluation;
       status.value =
         result.status === "matched"
-          ? "监测中 · 当前地址可替换"
+          ? `监测中 · 命中“${rule?.name}”`
           : result.message;
     } catch {
       if (current === generation) status.value = "读取页面状态失败，请重试";
@@ -174,11 +179,11 @@ watch(
         @click="emit('resume', tab.id!)"
         >恢复此标签页</el-button
       ><el-button
-        v-if="rule && !sourceGranted && supported"
+        v-if="grantRule && !sourceGranted && supported"
         text
         type="warning"
         :disabled="busy"
-        @click="emit('grant', rule)"
+        @click="emit('grant', grantRule)"
         >授权规则站点</el-button
       >
     </div>
@@ -186,6 +191,6 @@ watch(
       <small>此标签页最近处理</small><strong>{{ recent.ruleName }}</strong>
       <p>{{ recent.message }}</p>
     </div>
-    <p class="muted helper">仅使用选中的规则。未匹配时不会自动尝试其他项。</p>
+    <p class="muted helper">按列表顺序匹配参与规则，每次执行第一条有效替换。</p>
   </section>
 </template>

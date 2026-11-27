@@ -1,6 +1,6 @@
 {
   "name": "replace-url",
-  "description": "保存多个 URL 替换规则，单选生效并自动加载目标页面",
+  "description": "保存多个 URL 替换规则，支持单条、多条或全部参与，按优先级自动加载目标页面",
   "private": true,
   "version": "1.0.0",
   "type": "module",

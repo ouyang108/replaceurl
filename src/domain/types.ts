@@ -1,6 +1,9 @@
 /** 用户可配置的四种替换方式。 */
 export type RuleKind = "hostname" | "prefix" | "text" | "regex";
 
+/** 单条、指定多条或全部规则；列表顺序始终是匹配优先级。 */
+export type ExecutionMode = "single" | "multiple" | "all";
+
 /** 一条独立替换配置；ID 是持久化选择依据，名称和排序不影响身份。 */
 export interface Rule {
   /** 稳定唯一标识。 */
@@ -43,10 +46,18 @@ export interface Config {
   rules: Rule[];
   /** 当前唯一选中项，空列表为 null。 */
   selectedRuleId: string | null;
+  /** 运行模式；旧快照恢复为 single，避免升级后突然启用其他规则。 */
+  executionMode: ExecutionMode;
+  /** 多条模式的稳定规则 ID 集合，空数组表示不执行任何规则。 */
+  selectedRuleIds: string[];
 }
 
 /** 页面提交意图，由后台串行读取最新配置后应用，避免旧页面覆盖其他编辑。 */
 export type ConfigCommand =
+  | { type: "set-execution-mode"; mode: ExecutionMode }
+  | { type: "select-rules"; ids: string[] }
+  | { type: "set-rule-participation"; id: string; selected: boolean }
+  | { type: "pause-rules"; rules: { id: string; reason: string }[] }
   | { type: "save-rule"; rule: Rule }
   | { type: "import-rules"; rules: Rule[] }
   | { type: "delete-rule"; id: string }

@@ -32,8 +32,10 @@ const editing = ref<Rule>();
 const runtimeBlock = computed(() =>
   !config.value.enabled
     ? "全局自动替换已关闭。"
-    : currentRule.value?.pausedReason ||
-      (!currentRule.value?.enabled ? "当前规则已关闭。" : ""),
+    : config.value.executionMode !== "single"
+      ? ""
+      : currentRule.value?.pausedReason ||
+        (!currentRule.value?.enabled ? "当前规则已关闭。" : ""),
 );
 
 /** 修改只进入编辑器草稿，不在保存之前改变运行配置。 */
@@ -68,7 +70,7 @@ async function grant(rule: Rule) {
 async function remove(rule: Rule) {
   try {
     await ElMessageBox.confirm(
-      `确定删除“${rule.name}”吗？${config.value.selectedRuleId === rule.id ? "删除后将选中剩余第一项。" : ""}`,
+      `确定删除“${rule.name}”吗？${config.value.executionMode === "single" && config.value.selectedRuleId === rule.id ? "删除后将选中剩余第一项。" : ""}`,
       "删除规则",
       {
         confirmButtonText: "确认删除",
@@ -98,7 +100,7 @@ async function remove(rule: Rule) {
             <p class="eyebrow">YOUR URL, YOUR WAY</p>
             <h1>把常用的地址切换，交给规则。</h1>
             <p class="muted">
-              保存多个替换方案，选中一个使用。所有配置只保存在你的浏览器中。
+              同时使用多个网站的替换规则。所有配置只保存在你的浏览器中。
             </p>
           </div>
           <el-button
@@ -117,7 +119,9 @@ async function remove(rule: Rule) {
                   我的替换规则
                   <span class="count-pill">{{ rules.length }} / 100</span>
                 </h2>
-                <p class="muted helper">排序只改变展示顺序，当前选择保持不变</p>
+                <p class="muted helper">
+                  从上到下匹配，第一条有效替换优先；上移、下移调整优先级
+                </p>
               </div>
             </div>
             <RuleTransfer
@@ -133,6 +137,10 @@ async function remove(rule: Rule) {
                 command({ type: 'select-rule', id: $event }, '当前选择已保存')
               "
               @edit="edit"
+              @participate="
+                (id, selected) =>
+                  command({ type: 'set-rule-participation', id, selected })
+              "
               @remove="remove"
               @toggle="
                 (rule, enabled) =>
@@ -152,11 +160,13 @@ async function remove(rule: Rule) {
             <RuleSelector
               :config="config"
               :disabled="busy"
+              @command="command($event, '运行配置已保存')"
               @select="
                 command({ type: 'select-rule', id: $event }, '当前选择已保存')
               "
             /><RuleTester
-              :rule="currentRule"
+              :config="config"
+              :permissions="granted"
               :runtime-block="runtimeBlock"
               :paused-hosts="session.pausedHosts"
               :granted="currentRule ? granted[currentRule.id] : false"
@@ -180,7 +190,7 @@ async function remove(rule: Rule) {
           "
         />
         <footer class="page-footer">
-          本地保存 · 单选执行 · 正则隔离保护 <span>Replace URL 1.0</span>
+          本地保存 · 按优先级匹配 · 正则隔离保护 <span>Replace URL 1.0</span>
         </footer>
       </template>
       <el-skeleton v-else :rows="8" animated />

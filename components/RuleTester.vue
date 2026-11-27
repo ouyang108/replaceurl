@@ -1,12 +1,20 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import type { Evaluation, Rule } from "../src/domain/types";
+import type { Config, Evaluation, Rule } from "../src/domain/types";
+import {
+  evaluateRules,
+  participatingRules,
+} from "../src/domain/rule-selection";
 import { evaluateRule, errorText } from "../src/domain/rules";
 import { isolatedRegex } from "../src/regex/isolated";
 
 /** 编辑器测试可忽略运行开关；当前选中规则测试使用真实开关状态。 */
 const props = defineProps<{
   rule?: Rule;
+  /** 已保存配置预览走与后台一致的多规则评估；草稿编辑仍只测试当前规则。 */
+  config?: Config;
+  /** 各规则的站点授权，用于显示实际命中项的权限提示。 */
+  permissions?: Record<string, boolean>;
   previewDraft?: boolean;
   runtimeBlock?: string;
   granted?: boolean;
@@ -16,12 +24,22 @@ const props = defineProps<{
 const source = ref("");
 const running = ref(false);
 const result = ref<Evaluation>();
+const matchedRule = ref<Rule>();
+const canTest = computed(() =>
+  props.config ? participatingRules(props.config).length > 0 : !!props.rule,
+);
+const resultGranted = computed(() =>
+  props.config
+    ? !!(matchedRule.value && props.permissions?.[matchedRule.value.id])
+    : props.granted,
+);
 let generation = 0;
 watch(
-  () => [props.rule, props.runtimeBlock],
+  () => [props.rule, props.config, props.runtimeBlock],
   () => {
     generation++;
     result.value = undefined;
+    matchedRule.value = undefined;
   },
   { deep: true },
 );
@@ -41,17 +59,30 @@ const effectiveBlock = computed(() => {
 
 /** 测试不会导航或改变用户选择，输入变化时丢弃已过时的显示结果。 */
 async function testRule() {
-  if (!props.rule || running.value) return;
+  if (!canTest.value || running.value) return;
   const current = ++generation;
   running.value = true;
-  const draft = { ...props.rule, hosts: [...props.rule.hosts] };
-  if (props.previewDraft) {
-    draft.enabled = true;
-    delete draft.pausedReason;
-  }
   try {
-    const tested = await evaluateRule(draft, source.value, isolatedRegex);
-    if (current === generation) result.value = tested;
+    if (props.config) {
+      const tested = await evaluateRules(
+        props.config,
+        source.value,
+        isolatedRegex,
+        () => current === generation,
+      );
+      if (current === generation) {
+        result.value = tested.result;
+        matchedRule.value = tested.rule;
+      }
+    } else if (props.rule) {
+      const draft = { ...props.rule, hosts: [...props.rule.hosts] };
+      if (props.previewDraft) {
+        draft.enabled = true;
+        delete draft.pausedReason;
+      }
+      const tested = await evaluateRule(draft, source.value, isolatedRegex);
+      if (current === generation) result.value = tested;
+    }
   } catch (error) {
     if (current === generation)
       result.value = {
@@ -86,7 +117,7 @@ async function testRule() {
         @keyup.enter="testRule"
       /><el-button
         :loading="running"
-        :disabled="!rule || !source"
+        :disabled="!canTest || !source"
         @click="testRule"
         >测试替换</el-button
       >
@@ -94,11 +125,17 @@ async function testRule() {
     <p v-if="effectiveBlock" class="warning-text helper">
       {{ effectiveBlock }} 可以预览，当前不会自动执行。
     </p>
-    <p v-else-if="!granted" class="warning-text helper">
+    <p v-else-if="!resultGranted" class="warning-text helper">
       仅预览，尚未确认站点授权；授权后才可自动执行。
     </p>
     <div v-if="result" class="test-result" :class="result.status">
       <strong data-testid="test-message">{{ result.message }}</strong>
+      <p
+        v-if="config && matchedRule && result.status === 'matched'"
+        data-testid="matched-rule"
+      >
+        命中规则：{{ matchedRule.name }}
+      </p>
       <div class="url-result">
         <small>原地址</small><code>{{ result.source }}</code>
       </div>

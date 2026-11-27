@@ -1,7 +1,7 @@
 import { browser } from "wxt/browser";
-import { selectedRule } from "../domain/config";
+import { evaluateRules, participatingRules } from "../domain/rule-selection";
 import { checkGuard } from "../domain/guard";
-import { errorText, evaluateRule } from "../domain/rules";
+import { errorText } from "../domain/rules";
 import { readConfig, mutateConfig } from "../platform/config-store";
 import { hasSourcePermission } from "../platform/permissions";
 import {
@@ -32,7 +32,7 @@ export function forgetTab(tabId: number): void {
 }
 
 /**
- * 将地址事件排进对应标签页；真实执行只使用读取时的选中项。
+ * 将地址事件排进对应标签页；按快照中的模式和优先级寻找首个有效替换。
  * @param tabId 顶层标签页
  * @param source 事件中的完整 URL
  * @param ready 后台初始化结果，初始化失败时禁止运行
@@ -57,13 +57,10 @@ export function scheduleNavigation(
     }
     if (!["http:", "https:"].includes(parsed.protocol))
       return "仅支持 HTTP/HTTPS 页面。";
-    const ticket = runtimeTicket(parsed.hostname, tabId);
-    const config = await readConfig();
+    let ticket = runtimeTicket(parsed.hostname, tabId);
+    let config = await readConfig();
     if (!config.enabled) return "插件已全局关闭。";
-    const rule = selectedRule(config);
-    if (!rule) return "尚未保存替换规则。";
-    if (!rule.enabled || rule.pausedReason)
-      return rule.pausedReason || "当前规则已关闭。";
+    if (!participatingRules(config).length) return "尚未选择参与执行的规则。";
     const session = await readSession();
     if (session.pausedHosts.includes(parsed.hostname))
       return "当前站点已暂停。";
@@ -72,7 +69,15 @@ export function scheduleNavigation(
     if (!(await hasSourcePermission(source)))
       return "源网站尚未授权，请在插件中授权。";
 
-    const evaluated = await evaluateRule(rule, source, offscreenRegex);
+    const selection = await evaluateRules(
+      config,
+      source,
+      offscreenRegex,
+      () =>
+        generations.get(tabId) === generation && runtimeTicketCurrent(ticket),
+    );
+    if (selection.cancelled) return "页面或配置已改变，已丢弃旧任务。";
+    const { rule, result: evaluated } = selection;
     /** 仅当标签页、导航序号和配置快照仍一致时，旧结果才有资格生效。 */
     const stillCurrent = async (reservationId?: string): Promise<boolean> => {
       if (generations.get(tabId) !== generation) return false;
@@ -87,7 +92,8 @@ export function scheduleNavigation(
         !tab.pendingUrl &&
         latest.enabled &&
         latest.revision === config.revision &&
-        latest.selectedRuleId === rule.id &&
+        (!rule ||
+          participatingRules(latest).some((item) => item.id === rule.id)) &&
         !running.pausedHosts.includes(parsed.hostname) &&
         (!running.guards[String(tabId)]?.paused ||
           (!!reservationId &&
@@ -99,13 +105,28 @@ export function scheduleNavigation(
       );
     };
     if (!(await stillCurrent())) return "页面或配置已改变，已丢弃旧任务。";
-    if (evaluated.status === "timeout") {
-      // 不暂停已被用户修改后的同 ID 规则，版本复核已在上方完成。
-      await mutateConfig(
-        { type: "pause-rule", id: rule.id, reason: evaluated.message },
+    if (selection.timeouts.length) {
+      // 一次提交所有超时项；成功后仍可使用后面正常规则的结果。
+      // 自己的提交使 config 标记恰好增加 2（开始/结束）；其他写入或站点状态变化都取消任务。
+      const saved = await mutateConfig(
+        { type: "pause-rules", rules: selection.timeouts },
         config.revision,
       );
+      const after = runtimeTicket(parsed.hostname, tabId);
+      if (
+        saved.revision !== config.revision + 1 ||
+        after.values.some(
+          (value, index) =>
+            value !== ticket.values[index]! + (index === 0 ? 2 : 0),
+        ) ||
+        !runtimeTicketCurrent(after)
+      )
+        return "页面或配置已改变，已丢弃旧任务。";
+      config = saved;
+      ticket = after;
+      if (!(await stillCurrent())) return "页面或配置已改变，已丢弃旧任务。";
     }
+    if (!rule) return evaluated.message;
     if (evaluated.status !== "matched" || !evaluated.target) {
       await addRecord({
         tabId,
